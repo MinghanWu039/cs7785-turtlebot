@@ -8,9 +8,10 @@ import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from rclpy.task import Future
 from sensor_msgs.msg import CompressedImage
-from std_msgs.msg import Int32
+from std_msgs.msg import Bool, Int32
 
 from loki_sign_classifier import sift_svm
 
@@ -45,8 +46,11 @@ class ClassifySign(Node):
     bag-of-visual-words + RBF-SVM classifier on each frame (throttled to
     max_rate Hz, stale frames dropped), and publishes std_msgs/Int32:
       /sign_label_raw  per-frame prediction
-      /sign_label      majority vote over the last vote_window predictions
+      /sign_label      majority vote over the last vote_window sign predictions
+    Empty-wall predictions are never votes: they leave the current votes as they are, so
+    /sign_label keeps the last sign seen (it is 0 only before any sign has been seen).
     Labels: 0 empty wall, 1 left, 2 right, 3 do not enter, 4 stop, 5 goal.
+    Exits when maze_driver publishes true on /maze_done (goal reached).
     """
 
     def __init__(self):
@@ -66,6 +70,16 @@ class ClassifySign(Node):
         self.label_pub = self.create_publisher(Int32, '/sign_label', 10)
         self.image_sub = self.create_subscription(
             CompressedImage, image_topic, self.image_callback, qos_profile_sensor_data)
+        # Transient local, matching maze_driver, so the message is not missed.
+        self.done = Future()
+        self.create_subscription(
+            Bool, '/maze_done', self.done_callback,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+
+    def done_callback(self, msg):
+        if msg.data and not self.done.done():
+            self.get_logger().info('Goal reached (/maze_done); stopping the classifier')
+            self.done.set_result(True)
 
     def image_callback(self, msg):
         now = time.monotonic()
@@ -79,8 +93,12 @@ class ClassifySign(Node):
             return
 
         raw = sift_svm.predict(self.model, frame)
-        self.votes.append(raw)
-        label, count = Counter(self.votes).most_common(1)[0]
+        if raw != EMPTY_WALL:
+            self.votes.append(raw)
+        if self.votes:
+            label, count = Counter(self.votes).most_common(1)[0]
+        else:
+            label, count = EMPTY_WALL, 0
 
         self.raw_pub.publish(Int32(data=raw))
         self.label_pub.publish(Int32(data=label))
@@ -93,7 +111,7 @@ def main(args=None):
     rclpy.init(args=args)
     node = ClassifySign()
     try:
-        rclpy.spin(node)
+        rclpy.spin_until_future_complete(node, node.done)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:

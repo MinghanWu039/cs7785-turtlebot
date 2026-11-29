@@ -5,7 +5,8 @@ from nav_msgs.msg import Odometry
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from rclpy.task import Future
 from std_msgs.msg import Bool, Int32
 
 from loki_navigate_to_goal.geometry import wrap_angle, yaw_from_quaternion
@@ -31,7 +32,8 @@ class MazeDriver(Node):
              sign, then pick the turn: left +90, right -90, do not enter / stop 180,
              goal -> done, empty wall -> empty_wall_turn degrees
       turn   P controller on yaw to the new heading; /free_space is ignored here
-      done   stopped at the goal
+      done   goal sign with the front blocked: stop, publish true on /maze_done (which
+             also stops loki_sign_classifier), and exit
     Headings are kept as start heading + the sum of commanded turns, so turn errors do not
     accumulate. Publishes Twist on /cmd_vel; stops if the pose goes stale.
     """
@@ -67,6 +69,10 @@ class MazeDriver(Node):
         self.create_subscription(Bool, '/free_space/front', self.front_callback, 10)
         self.create_subscription(Int32, '/sign_label', self.sign_callback, 10)
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
+        # Transient local: a subscriber that (re)connects late still gets the message.
+        self.done_pub = self.create_publisher(
+            Bool, '/maze_done', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.done = Future()
         self.create_timer(CONTROL_PERIOD, self.control)
         self.get_logger().info(
             f'Maze driver on {pose_topic}: up to {self.max_linear:g} m/s, '
@@ -133,7 +139,10 @@ class MazeDriver(Node):
         name = SIGN_NAMES[self.sign] if 0 <= self.sign < len(SIGN_NAMES) else str(self.sign)
         if self.sign == GOAL:
             self.state = DONE
-            self.get_logger().info('Sign: goal. Goal reached, stopping.')
+            self.publish(0.0, 0.0)
+            self.done_pub.publish(Bool(data=True))
+            self.get_logger().info('Sign: goal. Goal reached; stopping the driver and classifier.')
+            self.done.set_result(True)
             return
         turn = {LEFT: math.pi / 2, RIGHT: -math.pi / 2, DO_NOT_ENTER: math.pi,
                 STOP: math.pi}.get(self.sign, self.empty_wall_turn)
@@ -160,7 +169,12 @@ def main(args=None):
     rclpy.init(args=args)
     node = MazeDriver()
     try:
-        rclpy.spin(node)
+        rclpy.spin_until_future_complete(node, node.done)
+        # Keep the node up briefly so /maze_done and the stop command get delivered.
+        end = node.now() + 1.0
+        while node.now() < end:
+            node.publish(0.0, 0.0)
+            rclpy.spin_once(node, timeout_sec=0.1)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
