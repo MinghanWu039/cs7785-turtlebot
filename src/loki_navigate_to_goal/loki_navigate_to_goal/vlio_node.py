@@ -6,7 +6,7 @@ import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan, PointCloud2
 
 from loki_navigate_to_goal.geometry import (
@@ -147,7 +147,10 @@ class VlioNode(Node):
         self.create_subscription(
             LaserScan, scan_topic, self.scan_callback, qos_profile_sensor_data)
         self.pub = self.create_publisher(Odometry, output_topic, 10)
-        self.map_pub = self.create_publisher(PointCloud2, map_topic, 10)
+        # Latched: the map only changes when the robot moves, so a subscriber that starts
+        # late (free_space) must still get the last one or it waits forever.
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.map_pub = self.create_publisher(PointCloud2, map_topic, latched)
         mode = (f'{method} ICP, new keyframe every {self.keyframe_dist:g} m or '
                 f'{math.degrees(self.keyframe_angle):g} deg'
                 if self.use_icp else 'ICP disabled, odometry only')

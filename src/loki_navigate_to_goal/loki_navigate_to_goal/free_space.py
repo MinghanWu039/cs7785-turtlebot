@@ -5,7 +5,7 @@ import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import Bool
 
@@ -54,7 +54,10 @@ class FreeSpace(Node):
         self.map_points = None  # N x 2, odom frame
         self.last_free = None
 
-        self.create_subscription(PointCloud2, map_topic, self.map_callback, 10)
+        # Transient local to receive vlio_node's latched map even when started after it.
+        self.create_subscription(
+            PointCloud2, map_topic, self.map_callback,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_subscription(
             Odometry, pose_topic, self.pose_callback, qos_profile_sensor_data)
         self.pubs = {name: self.create_publisher(Bool, f'/free_space/{name}', 10)
