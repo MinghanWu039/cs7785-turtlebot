@@ -7,7 +7,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rclpy.task import Future
-from std_msgs.msg import Bool, Int32
+from std_msgs.msg import Bool, Empty, Int32
 
 from loki_navigate_to_goal.geometry import wrap_angle, yaw_from_quaternion
 
@@ -30,8 +30,10 @@ class MazeDriver(Node):
              /free_space/front is false
       wait   stopped for sign_wait seconds so /sign_label's vote fills with frames of the
              sign, then pick the turn: left +90, right -90, do not enter / stop 180,
-             goal -> done, empty wall -> empty_wall_turn degrees
-      turn   P controller on yaw to the new heading; /free_space is ignored here
+             goal -> done, empty wall (no votes) -> empty_wall_turn degrees (right 90)
+      turn   P controller on yaw to the new heading; /free_space is ignored here. When the
+             turn is done, /sign_reset clears the classifier's votes, so the next wall is
+             read only from frames taken after this turn
       done   goal sign with the front blocked: stop, publish true on /maze_done (which
              also stops loki_sign_classifier), and exit
     Headings are kept as start heading + the sum of commanded turns, so turn errors do not
@@ -48,7 +50,7 @@ class MazeDriver(Node):
             self.declare_parameter('turn_tolerance', 2.0).value)  # parameter in degrees
         self.sign_wait = self.declare_parameter('sign_wait', 2.0).value  # s
         self.empty_wall_turn = math.radians(
-            self.declare_parameter('empty_wall_turn', 90.0).value)  # parameter in degrees
+            self.declare_parameter('empty_wall_turn', -90.0).value)  # degrees, - = right
 
         self.yaw = None
         self.pose_time = None
@@ -72,6 +74,7 @@ class MazeDriver(Node):
         # Transient local: a subscriber that (re)connects late still gets the message.
         self.done_pub = self.create_publisher(
             Bool, '/maze_done', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.reset_pub = self.create_publisher(Empty, '/sign_reset', 10)
         self.done = Future()
         self.create_timer(CONTROL_PERIOD, self.control)
         self.get_logger().info(
@@ -96,6 +99,7 @@ class MazeDriver(Node):
     def control(self):
         now = self.now()
         if self.pose_time is None or now - self.pose_time > STALE:
+            self.get_logger().warn('No recent pose; stopped', throttle_duration_sec=2.0)
             self.publish(0.0, 0.0)
             return
 
@@ -103,6 +107,8 @@ class MazeDriver(Node):
             fresh = (self.front_time is not None and now - self.front_time <= STALE
                      and (self.turn_end is None or self.front_time > self.turn_end))
             if not fresh:
+                self.get_logger().warn('No recent /free_space/front; stopped',
+                                       throttle_duration_sec=2.0)
                 self.publish(0.0, 0.0)
             elif not self.front:
                 self.publish(0.0, 0.0)
@@ -124,7 +130,8 @@ class MazeDriver(Node):
             if abs(self.turn_remaining) < self.turn_tolerance:
                 self.publish(0.0, 0.0)
                 self.state, self.turn_end = DRIVE, now
-                self.get_logger().info('Turn done; driving')
+                self.reset_pub.publish(Empty())
+                self.get_logger().info('Turn done; cleared the sign votes; driving')
             else:
                 self.publish(0.0, self.angular_p(self.turn_remaining))
 

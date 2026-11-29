@@ -11,7 +11,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rclpy.task import Future
 from sensor_msgs.msg import CompressedImage
-from std_msgs.msg import Bool, Int32
+from std_msgs.msg import Bool, Empty, Int32
 
 from loki_sign_classifier import sift_svm
 
@@ -50,6 +50,7 @@ class ClassifySign(Node):
     Empty-wall predictions are never votes: they leave the current votes as they are, so
     /sign_label keeps the last sign seen (it is 0 only before any sign has been seen).
     Labels: 0 empty wall, 1 left, 2 right, 3 do not enter, 4 stop, 5 goal.
+    /sign_reset (std_msgs/Empty, sent by maze_driver after each turn) clears the votes.
     Exits when maze_driver publishes true on /maze_done (goal reached).
     """
 
@@ -70,11 +71,17 @@ class ClassifySign(Node):
         self.label_pub = self.create_publisher(Int32, '/sign_label', 10)
         self.image_sub = self.create_subscription(
             CompressedImage, image_topic, self.image_callback, qos_profile_sensor_data)
+        self.create_subscription(Empty, '/sign_reset', self.reset_callback, 10)
         # Transient local, matching maze_driver, so the message is not missed.
         self.done = Future()
         self.create_subscription(
             Bool, '/maze_done', self.done_callback,
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+
+    def reset_callback(self, msg):
+        self.votes.clear()
+        self.label_pub.publish(Int32(data=EMPTY_WALL))
+        self.get_logger().info('Votes cleared (/sign_reset)')
 
     def done_callback(self, msg):
         if msg.data and not self.done.done():
