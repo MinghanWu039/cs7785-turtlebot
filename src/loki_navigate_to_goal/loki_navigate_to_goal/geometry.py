@@ -61,3 +61,22 @@ def interpolate_pose(buffer, t):
                     before[2] + f * (after[2] - before[2]),
                     wrap_angle(before[3] + f * wrap_angle(after[3] - before[3])))
     return tuple(buffer[-1][1:])
+
+
+def points_to_cloud(points, header):
+    """Pack an N x 2 array of points into a PointCloud2 (x, y, z float32, z = 0)."""
+    from sensor_msgs.msg import PointCloud2, PointField
+    xyz = np.zeros((len(points), 3), np.float32)
+    xyz[:, :2] = points
+    cloud = PointCloud2(header=header, height=1, width=len(points), is_bigendian=False,
+                        point_step=12, row_step=12 * len(points), is_dense=True)
+    cloud.fields = [PointField(name=n, offset=4 * i, datatype=PointField.FLOAT32, count=1)
+                    for i, n in enumerate('xyz')]
+    cloud.data = xyz.tobytes()
+    return cloud
+
+
+def cloud_to_points(cloud):
+    """Unpack the x, y of a PointCloud2 written by points_to_cloud into an N x 2 array."""
+    xyz = np.frombuffer(bytes(cloud.data), np.float32).reshape(-1, cloud.point_step // 4)
+    return xyz[:, :2].astype(float)

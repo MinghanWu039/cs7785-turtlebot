@@ -7,11 +7,11 @@ import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import LaserScan
+from sensor_msgs.msg import LaserScan, PointCloud2
 
 from loki_navigate_to_goal.geometry import (
-    compose, interpolate_pose, inverse, scan_to_points, stamp_seconds, transform, wrap_angle,
-    yaw_from_quaternion)
+    compose, interpolate_pose, inverse, points_to_cloud, scan_to_points, stamp_seconds,
+    transform, wrap_angle, yaw_from_quaternion)
 
 ODOM_BUFFER = 200  # /odom messages kept for looking up the pose at a scan stamp (~6 s)
 
@@ -106,6 +106,10 @@ class VlioNode(Node):
     or turned keyframe_angle from it, and only then becomes the new keyframe. Scan noise
     (the LDS-02's beam angles jitter by about 0.3 deg per revolution) then stays a bounded
     error instead of accumulating on every scan. keyframe_dist:=0.0 gives scan-to-scan ICP.
+
+    The last window_keyframes keyframe scans, placed in the odom frame at their refined
+    poses, are published together as a PointCloud2 on map_topic each time a keyframe is
+    added: a sliding-window local map of the last few distinct viewpoints.
     """
 
     def __init__(self):
@@ -128,22 +132,27 @@ class VlioNode(Node):
         self.keyframe_dist = self.declare_parameter('keyframe_dist', 0.2).value  # m
         self.keyframe_angle = math.radians(
             self.declare_parameter('keyframe_angle', 10.0).value)  # parameter in degrees
+        map_topic = self.declare_parameter('map_topic', '/local_map').value
+        window_keyframes = self.declare_parameter('window_keyframes', 10).value
 
         self.odom = deque(maxlen=ODOM_BUFFER)  # (stamp, x, y, theta)
         self.last_pose = None  # pose at the latest scan, as published
         self.kf_pose = None  # pose of the keyframe scan
         self.kf_odom = None  # odometry pose at the keyframe scan
         self.kf_points = None
+        self.window = deque(maxlen=max(window_keyframes, 1))  # keyframe points, odom frame
 
         self.create_subscription(
             Odometry, odom_topic, self.odom_callback, qos_profile_sensor_data)
         self.create_subscription(
             LaserScan, scan_topic, self.scan_callback, qos_profile_sensor_data)
         self.pub = self.create_publisher(Odometry, output_topic, 10)
+        self.map_pub = self.create_publisher(PointCloud2, map_topic, 10)
         mode = (f'{method} ICP, new keyframe every {self.keyframe_dist:g} m or '
                 f'{math.degrees(self.keyframe_angle):g} deg'
                 if self.use_icp else 'ICP disabled, odometry only')
         self.get_logger().info(f'{mode} on {scan_topic} + {odom_topic} -> {output_topic}')
+        self.get_logger().info(f'Last {self.window.maxlen} keyframes -> {map_topic}')
 
     def odom_callback(self, msg):
         pose = msg.pose.pose
@@ -160,7 +169,7 @@ class VlioNode(Node):
         if self.kf_pose is None:
             # Start in the odometry frame so /vlio_odom is directly comparable to /odom.
             self.last_pose = odom_now
-            self.set_keyframe(points, odom_now)
+            self.set_keyframe(points, odom_now, msg.header)
         else:
             odom_from_kf = compose(inverse(self.kf_odom), odom_now)
             if self.use_icp:
@@ -172,11 +181,14 @@ class VlioNode(Node):
             turned = abs(from_kf[2]) > self.keyframe_angle
             # A failed match also starts a new keyframe, so the next scans overlap with it.
             if moved or turned or not ok:
-                self.set_keyframe(points, odom_now)
+                self.set_keyframe(points, odom_now, msg.header)
         self.publish(msg.header.stamp)
 
-    def set_keyframe(self, points, odom_now):
+    def set_keyframe(self, points, odom_now, scan_header):
         self.kf_pose, self.kf_odom, self.kf_points = self.last_pose, odom_now, points
+        self.window.append(transform(self.kf_pose, points))
+        header = scan_header.__class__(stamp=scan_header.stamp, frame_id='odom')
+        self.map_pub.publish(points_to_cloud(np.vstack(self.window), header))
 
     def refine(self, points, odom_from_kf):
         """

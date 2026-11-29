@@ -30,6 +30,8 @@ setup(
             'odom_viz_server = loki_navigate_to_goal.odom_viz_server:main',
             'vlio_node = loki_navigate_to_goal.vlio_node:main',
             'go_to_goal = loki_navigate_to_goal.go_to_goal:main',
+            'free_space = loki_navigate_to_goal.free_space:main',
+            'maze_driver = loki_navigate_to_goal.maze_driver:main',
         ],
     },
 )
