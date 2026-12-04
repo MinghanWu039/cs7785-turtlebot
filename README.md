@@ -4,6 +4,9 @@ The robot finds a circular, coloured object in the camera image and turns to fac
 Everything runs on the robot (ROS 2 Humble). The laptop only views the debug image,
 over an ssh tunnel, so no DDS traffic crosses between the two machines.
 
+For Lab 6 / the final (sign-following maze, with the classifier on the Mac), see
+[LAB6.md](LAB6.md).
+
 ## Build (robot)
 
 ```bash
