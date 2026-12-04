@@ -169,6 +169,17 @@ class VlioNode(Node):
         points = scan_to_points(msg.ranges, msg.angle_min, msg.angle_increment,
                                 msg.range_min, msg.range_max, self.laser_x_offset)
 
+        if len(points) < self.min_matches:
+            # Nearly empty scan (e.g. an LDS hiccup reporting every beam as 0): too little to
+            # match or to become a keyframe, which would break ICP on the next scan. Keep
+            # publishing the odometry motion since the last keyframe instead.
+            self.get_logger().warn(f'Scan has only {len(points)} valid points; using odometry',
+                                   throttle_duration_sec=2.0)
+            if self.kf_pose is not None:
+                self.last_pose = compose(self.kf_pose, compose(inverse(self.kf_odom), odom_now))
+                self.publish(msg.header.stamp)
+            return
+
         if self.kf_pose is None:
             # Start in the odometry frame so /vlio_odom is directly comparable to /odom.
             self.last_pose = odom_now
